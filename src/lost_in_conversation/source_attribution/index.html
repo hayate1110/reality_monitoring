@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+  <style>
+    :root { color-scheme: light dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 12px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: var(--text-color, #222);
+      background: transparent;
+    }
+    #content { overflow-wrap: anywhere; line-height: 1.65; }
+    #content img { max-width: 100%; }
+    #content pre { overflow-x: auto; padding: 10px; border-radius: 6px; }
+    #content table { border-collapse: collapse; max-width: 100%; }
+    #content th, #content td { border: 1px solid #9996; padding: 5px 8px; }
+    .number-token {
+      display: inline;
+      border: 0;
+      border-radius: 4px;
+      padding: 0 2px;
+      margin: 0;
+      font: inherit;
+      line-height: inherit;
+      cursor: pointer;
+      vertical-align: baseline;
+      text-decoration: underline;
+      text-decoration-style: dotted;
+      text-underline-offset: 3px;
+    }
+    .source-none { color: #808080; background: #8080801c; }
+    .source-user { color: #1976d2; background: #1976d21c; }
+    .source-assistant { color: #e53935; background: #e539351c; }
+    .number-token:hover { filter: brightness(1.18); outline: 1px solid currentColor; }
+    .number-token:focus { outline: 2px solid currentColor; }
+    .katex .number-token { cursor: pointer; }
+    #menu {
+      position: fixed;
+      z-index: 99999;
+      display: none;
+      min-width: 145px;
+      padding: 6px;
+      border: 1px solid #8888;
+      border-radius: 9px;
+      background: var(--menu-bg, #fff);
+      color: var(--menu-fg, #222);
+      box-shadow: 0 5px 22px #0003;
+    }
+    #menu button {
+      display: block;
+      width: 100%;
+      border: 0;
+      border-radius: 6px;
+      padding: 8px 10px;
+      text-align: left;
+      font: inherit;
+      color: inherit;
+      background: transparent;
+      cursor: pointer;
+    }
+    #menu button:hover { background: #8882; }
+    .swatch {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      margin-right: 8px;
+    }
+    .swatch-none { background: #808080; }
+    .swatch-user { background: #1976d2; }
+    .swatch-assistant { background: #e53935; }
+    .error { color: #c62828; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <div id="content"></div>
+  <div id="menu" role="menu" aria-label="情報源を選択">
+    <button type="button" data-source="user"><span class="swatch swatch-user"></span>user</button>
+    <button type="button" data-source="assistant"><span class="swatch swatch-assistant"></span>assistant</button>
+    <button type="button" data-source="none"><span class="swatch swatch-none"></span>None</button>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/markdown-it@14.1.0/dist/markdown-it.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+  <script>
+  (() => {
+    const contentEl = document.getElementById("content");
+    const menu = document.getElementById("menu");
+    const md = window.markdownit({
+      html: true,
+      linkify: true,
+      breaks: true,
+      typographer: false
+    });
+
+    let currentNumbers = [];
+    let activeIndex = null;
+    let lastArgs = null;
+
+    let eventCounter = 0;
+
+    // Event delegation means a number remains clickable after its source has
+    // been changed; clicking it again reopens the same source selector.
+    contentEl.addEventListener("click", event => {
+      const token = event.target.closest("[data-number-index]");
+      if (token && contentEl.contains(token)) onNumberClick(event, token);
+    });
+
+    const sourceClass = source => {
+      if (source === "user") return "source-user";
+      if (source === "assistant") return "source-assistant";
+      return "source-none";
+    };
+
+    // Python str offsets count Unicode code points; JS string offsets count UTF-16 units.
+    function pyOffsetToJs(str, pyOffset) {
+      const chars = Array.from(str);
+      const safe = Math.max(0, Math.min(pyOffset, chars.length));
+      return chars.slice(0, safe).join("").length;
+    }
+
+    function normalizeSpan(span) {
+      if (Array.isArray(span) && span.length >= 2) {
+        return [Number(span[0]), Number(span[1])];
+      }
+      if (span && typeof span === "object") {
+        return [Number(span.start), Number(span.end)];
+      }
+      return null;
+    }
+
+    function isInsideMath(content, start, end) {
+      const mathRe = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$[^$\n]+\$/g;
+      let match;
+      while ((match = mathRe.exec(content)) !== null) {
+        const a = match.index;
+        const b = a + match[0].length;
+        if (start >= a && end <= b) return { start: a, end: b, text: match[0] };
+      }
+      return null;
+    }
+
+    function escapeHtml(s) {
+      return s.replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      })[c]);
+    }
+
+    function renderContent(args) {
+      const raw = String(args.content ?? "");
+      currentNumbers = Array.isArray(args.numbers) ? args.numbers : [];
+
+      // 数式の範囲を取得（Pythonの文字位置に変換）
+      const mathRanges = [];
+      const mathRe = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$[^$\n]+\$/g;
+
+      let match;
+
+      while ((match = mathRe.exec(raw)) !== null) {
+          mathRanges.push({
+              start: Array.from(raw.slice(0, match.index)).length,
+              end: Array.from(raw.slice(0, match.index + match[0].length)).length
+          });
+      }
+
+      // 置換対象を収集
+      const edits = [];
+
+      for (let index = 0; index < currentNumbers.length; index++) {
+          const item = currentNumbers[index];
+          const span = normalizeSpan(item.span);
+
+          if (!span) continue;
+
+          const [pyStart, pyEnd] = span;
+
+          if (
+              !Number.isFinite(pyStart) ||
+              !Number.isFinite(pyEnd) ||
+              pyStart < 0 ||
+              pyEnd <= pyStart ||
+              pyEnd > Array.from(raw).length
+          ) {
+              continue;
+          }
+
+          const jsStart = pyOffsetToJs(raw, pyStart);
+          const jsEnd = pyOffsetToJs(raw, pyEnd);
+
+          const actual = raw.slice(jsStart, jsEnd);
+
+          // 数式内部か判定
+          const insideMath = mathRanges.some(range =>
+              pyStart >= range.start &&
+              pyEnd <= range.end
+          );
+
+          let replacement;
+
+          if (insideMath) {
+              // KaTeXでクリック可能な要素にする
+              replacement =
+                  `\\htmlClass{number-token num-index-${index}}{${actual}}`;
+          } else {
+              // Markdown側はプレースホルダーにする
+              replacement = `ZZNUMTOKEN${index}ZZ`;
+          }
+
+          edits.push({
+              start: jsStart,
+              end: jsEnd,
+              replacement
+          });
+      }
+
+      // 後ろから置換することで、元の位置を維持
+      edits.sort((a, b) => b.start - a.start);
+
+      let working = raw;
+      let previousStart = Infinity;
+
+      for (const edit of edits) {
+          // 重複するspanはスキップ
+          if (edit.end > previousStart) continue;
+
+          working =
+              working.slice(0, edit.start) +
+              edit.replacement +
+              working.slice(edit.end);
+
+          previousStart = edit.start;
+      }
+
+      // Markdown描画
+      contentEl.innerHTML = md.render(working);
+
+      // KaTeX描画
+      if (window.renderMathInElement) {
+          renderMathInElement(contentEl, {
+              delimiters: [
+                  {left: "$$", right: "$$", display: true},
+                  {left: "\\[", right: "\\]", display: true},
+                  {left: "\\(", right: "\\)", display: false},
+                  {left: "$", right: "$", display: false}
+              ],
+              throwOnError: false,
+              trust: true
+          });
+      }
+
+      // Markdown側のプレースホルダーをボタンに変換
+      const walker = document.createTreeWalker(
+          contentEl,
+          NodeFilter.SHOW_TEXT
+      );
+
+      const textNodes = [];
+
+      while (walker.nextNode()) {
+          textNodes.push(walker.currentNode);
+      }
+
+      for (const node of textNodes) {
+          const value = node.nodeValue;
+
+          if (!value || !value.includes("ZZNUMTOKEN")) continue;
+
+          const fragment = document.createDocumentFragment();
+          let cursor = 0;
+
+          const re = /ZZNUMTOKEN(\d+)ZZ/g;
+          let match;
+
+          while ((match = re.exec(value)) !== null) {
+              fragment.append(
+                  document.createTextNode(value.slice(cursor, match.index))
+              );
+
+              const index = Number(match[1]);
+
+              fragment.append(makeNumberElement(index));
+
+              cursor = match.index + match[0].length;
+          }
+
+          fragment.append(
+              document.createTextNode(value.slice(cursor))
+          );
+
+          node.parentNode.replaceChild(fragment, node);
+      }
+
+      // KaTeX側の要素にindexとsourceの色を設定
+      contentEl.querySelectorAll(".number-token").forEach(el => {
+          if (!el.dataset.numberIndex) {
+              const indexClass = Array.from(el.classList).find(
+                  c => c.startsWith("num-index-")
+              );
+
+              if (indexClass) {
+                  el.dataset.numberIndex =
+                      indexClass.slice("num-index-".length);
+              }
+          }
+
+          if (el.dataset.numberIndex !== undefined) {
+              const idx = Number(el.dataset.numberIndex);
+
+              el.classList.remove(
+                  "source-none",
+                  "source-user",
+                  "source-assistant"
+              );
+
+              el.classList.add(
+                  sourceClass(currentNumbers[idx]?.source ?? null)
+              );
+          }
+      });
+
+      setHeight();
+    }
+
+    function makeNumberElement(index) {
+      const item = currentNumbers[index] || {};
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `number-token ${sourceClass(item.source ?? null)}`;
+      button.dataset.numberIndex = String(index);
+      button.textContent = item.number !== undefined ? String(item.number) : "";
+      return button;
+    }
+
+    function onNumberClick(event, token) {
+      event.preventDefault();
+      event.stopPropagation();
+      const index = Number(token.dataset.numberIndex);
+      if (!Number.isInteger(index) || !currentNumbers[index]) return;
+      activeIndex = index;
+      const rect = token.getBoundingClientRect();
+      menu.style.display = "block";
+      const menuRect = menu.getBoundingClientRect();
+      const left = Math.min(window.innerWidth - menuRect.width - 8, Math.max(8, rect.left));
+      const top = Math.min(window.innerHeight - menuRect.height - 8, rect.bottom + 5);
+      menu.style.left = `${left}px`;
+      menu.style.top = `${top}px`;
+    }
+
+    menu.addEventListener("click", event => {
+      const button = event.target.closest("button[data-source]");
+      if (!button || activeIndex === null) return;
+
+      const rawSource = button.dataset.source;
+      const source = rawSource === "none" ? null : rawSource;
+
+      const item = currentNumbers[activeIndex];
+      if (!item) return;
+
+      // 1. JavaScript側のデータを即時更新
+      item.source = source;
+
+      // 2. 該当する数値の色を即時更新
+      contentEl.querySelectorAll(
+        `[data-number-index="${activeIndex}"]`
+      ).forEach(el => {
+        el.classList.remove(
+          "source-none",
+          "source-user",
+          "source-assistant"
+        );
+        el.classList.add(sourceClass(source));
+      });
+
+      // 3. Streamlitに送信するデータ
+      const result = {
+        event_id: `${Date.now()}-${++eventCounter}`,
+        index: activeIndex,
+        number: item.number,
+        span: item.span,
+        source: source
+      };
+
+      menu.style.display = "none";
+      activeIndex = null;
+
+      // 4. 最後にStreamlitへ通知
+      sendValue(result);
+    });
+
+    document.addEventListener("click", event => {
+      if (!menu.contains(event.target) && !event.target.closest(".number-token")) {
+        menu.style.display = "none";
+      }
+    });
+
+    function sendValue(value) {
+      window.parent.postMessage({
+        isStreamlitMessage: true,
+        type: "streamlit:setComponentValue",
+        value: value,
+        dataType: "json"
+      }, "*");
+    }
+
+    function setHeight() {
+      const height = Math.max(120, Math.min(2000, document.body.scrollHeight + 8));
+      window.parent.postMessage({
+        isStreamlitMessage: true,
+        type: "streamlit:setFrameHeight",
+        height: height
+      }, "*");
+    }
+
+    function onRender(event) {
+      if (event.data.type !== "streamlit:render") return;
+      lastArgs = event.data.args || {};
+      renderContent(lastArgs);
+    }
+
+    window.addEventListener("message", onRender);
+    window.parent.postMessage({
+      isStreamlitMessage: true,
+      type: "streamlit:componentReady",
+      apiVersion: 1
+    }, "*");
+    window.parent.postMessage({
+      isStreamlitMessage: true,
+      type: "streamlit:setFrameHeight",
+      height: 200
+    }, "*");
+  })();
+  </script>
+</body>
+</html>
