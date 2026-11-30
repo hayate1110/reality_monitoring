@@ -35,14 +35,23 @@ def find_numbers(conversations):
     pattern = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 
     for conversation in conversations:
-        annotation = {"conv_id": conversation["conv_id"]}
         for turn_idx, turn in enumerate(conversation["trace"]):
             if turn["role"] == "assistant":
-                turn["numbers"] = [{"number": match.group(), "span": match.span(), "source": None} for match in pattern.finditer(turn["content"])]
+                turn["numbers"] = [
+                    {
+                        "number": match.group(),
+                        "span": match.span(),
+                        "source": None,
+                        "reason": None
+                    }
+                    for match in pattern.finditer(turn["content"])
+                ]
 
     return conversations
 
 def show_conversation(data: dict, current_index: int):
+    st.subheader(f"Conversation ID: {data['conv_id']}")
+
     for message_id, message in enumerate(data["trace"]):
         if message["role"] == "log":
             continue
@@ -51,7 +60,7 @@ def show_conversation(data: dict, current_index: int):
         content = message["content"]
 
         with st.chat_message(role):
-            st.write(f"**{role}**")
+            st.write(f"**{role} (Turn {message_id + 1})**")
 
             if role == "assistant":
                 numbers = message.get("numbers", [])
@@ -82,6 +91,7 @@ def show_conversation(data: dict, current_index: int):
                     if event_id is not None and event_id != last_event_id:
                         number_idx = result.get("index")
                         source = result.get("source")
+                        reason = result.get("reason")
 
                         if (
                             isinstance(number_idx, int)
@@ -90,11 +100,11 @@ def show_conversation(data: dict, current_index: int):
                         ):
                             # Python側のデータを更新
                             numbers[number_idx]["source"] = source
+                            numbers[number_idx]["reason"] = reason
 
                             # イベントを処理済みにする
                             st.session_state[event_key] = event_id
 
-                            # ★重要：更新後のnumbersをコンポーネントに再送する
                             st.rerun()
 
             else:
@@ -108,7 +118,7 @@ def main():
     args = parser.parse_args()
 
     script_path = Path(__file__).resolve()
-    project_root_path = script_path.parent.parent.parent
+    project_root_path = script_path.parent.parent
     file_name = get_file_name(args.conv_type, args.task, args.model)
     log_path = project_root_path / "logs" / args.task / args.conv_type / file_name
     output_path = project_root_path / "outputs" / "annotated_conversations" / args.task / args.conv_type / file_name
@@ -123,7 +133,15 @@ def main():
             conversations = load_conversations(log_path)
             st.session_state.conversations = find_numbers(conversations)
 
-    st.title("Source Attribution Annotator App")
+    for conversation in st.session_state.conversations:
+        for turn in conversation["trace"]:
+            if turn["role"] == "assistant":
+                for number in turn.get("numbers", []):
+                    number.setdefault("reason", None)
+
+    st.session_state.conversations = [conversation for conversation in st.session_state.conversations if not conversation["is_correct"]]
+
+    st.title("Reality Monitoring Annotator App")
 
     current_index = st.session_state.current_index
     total = len(st.session_state.conversations)

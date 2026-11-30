@@ -51,6 +51,21 @@
       color: var(--menu-fg, #222);
       box-shadow: 0 5px 22px #0003;
     }
+    #selected-info {
+      padding: 8px 10px;
+      border-bottom: 1px solid #8885;
+      margin-bottom: 4px;
+    }
+    #selected-number {
+      font-size: 16px;
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+    #selected-span {
+      font-size: 11px;
+      color: #888;
+      margin-top: 2px;
+    }
     #menu button {
       display: block;
       width: 100%;
@@ -64,6 +79,29 @@
       cursor: pointer;
     }
     #menu button:hover { background: #8882; }
+    #reason-input {
+      display: block;
+      width: 100%;
+      min-height: 76px;
+      margin: 8px 0;
+      padding: 8px;
+      border: 1px solid #8888;
+      border-radius: 6px;
+      resize: vertical;
+      font: inherit;
+      color: inherit;
+      background: transparent;
+    }
+    #reason-input:focus {
+      outline: 2px solid var(--primary-color, #1976d2);
+      outline-offset: 1px;
+    }
+    .reason-label {
+      display: block;
+      margin-top: 8px;
+      font-size: 12px;
+      color: #888;
+    }
     .swatch {
       display: inline-block;
       width: 9px;
@@ -80,6 +118,12 @@
 <body>
   <div id="content"></div>
   <div id="menu" role="menu" aria-label="情報源を選択">
+    <div id="selected-info">
+      <div id="selected-number"></div>
+      <div id="selected-span"></div>
+    </div>
+    <label class="reason-label" for="reason-input">Annotation reason</label>
+    <textarea id="reason-input" placeholder="Why did you assign this source?"></textarea>
     <button type="button" data-source="user"><span class="swatch swatch-user"></span>user</button>
     <button type="button" data-source="assistant"><span class="swatch swatch-assistant"></span>assistant</button>
     <button type="button" data-source="none"><span class="swatch swatch-none"></span>None</button>
@@ -92,6 +136,9 @@
   (() => {
     const contentEl = document.getElementById("content");
     const menu = document.getElementById("menu");
+    const selectedNumberEl = document.getElementById("selected-number");
+    const selectedSpanEl = document.getElementById("selected-span");
+    const reasonInput = document.getElementById("reason-input");
     const md = window.markdownit({
       html: true,
       linkify: true,
@@ -255,6 +302,8 @@
       }
 
       // Markdown側のプレースホルダーをボタンに変換
+      // Markdown側のプレースホルダーと、描画されなかった
+      // \htmlClass をボタンに変換
       const walker = document.createTreeWalker(
           contentEl,
           NodeFilter.SHOW_TEXT
@@ -267,14 +316,24 @@
       }
 
       for (const node of textNodes) {
+          // コードブロック内は変更しない
+          if (node.parentElement?.closest("code, pre")) continue;
+
           const value = node.nodeValue;
 
-          if (!value || !value.includes("ZZNUMTOKEN")) continue;
+          if (
+              !value ||
+              (!value.includes("ZZNUMTOKEN") &&
+              !value.includes("\\htmlClass"))
+          ) continue;
 
           const fragment = document.createDocumentFragment();
           let cursor = 0;
 
-          const re = /ZZNUMTOKEN(\d+)ZZ/g;
+          // 通常のプレースホルダーと、未描画のhtmlClassを検出
+          const re =
+              /ZZNUMTOKEN(\d+)ZZ|\\htmlClass\{number-token num-index-(\d+)\}\{([^{}]*)\}/g;
+
           let match;
 
           while ((match = re.exec(value)) !== null) {
@@ -282,8 +341,10 @@
                   document.createTextNode(value.slice(cursor, match.index))
               );
 
-              const index = Number(match[1]);
+              // どちらの形式でも数値インデックスを取得
+              const index = Number(match[1] ?? match[2]);
 
+              // HTMLボタンに変換
               fragment.append(makeNumberElement(index));
 
               cursor = match.index + match[0].length;
@@ -293,7 +354,9 @@
               document.createTextNode(value.slice(cursor))
           );
 
-          node.parentNode.replaceChild(fragment, node);
+          if (cursor > 0) {
+              node.parentNode.replaceChild(fragment, node);
+          }
       }
 
       // KaTeX側の要素にindexとsourceの色を設定
@@ -343,6 +406,20 @@
       const index = Number(token.dataset.numberIndex);
       if (!Number.isInteger(index) || !currentNumbers[index]) return;
       activeIndex = index;
+
+      // 選択した数値と元テキスト上のスパンをメニューに表示
+      const item = currentNumbers[index];
+      selectedNumberEl.textContent =
+        item.number !== undefined ? String(item.number) : "";
+
+      const span = normalizeSpan(item.span);
+      selectedSpanEl.textContent = span
+        ? `Span: [${span[0]}, ${span[1]})`
+        : "Span: N/A";
+
+      // 既存のアノテーション理由を表示
+      reasonInput.value = item.reason ?? "";
+
       const rect = token.getBoundingClientRect();
       menu.style.display = "block";
       const menuRect = menu.getBoundingClientRect();
@@ -362,8 +439,12 @@
       const item = currentNumbers[activeIndex];
       if (!item) return;
 
+      // 入力された理由を取得（空欄の場合はnull）
+      const reason = reasonInput.value.trim() || null;
+
       // 1. JavaScript側のデータを即時更新
       item.source = source;
+      item.reason = reason;
 
       // 2. 該当する数値の色を即時更新
       contentEl.querySelectorAll(
@@ -383,7 +464,8 @@
         index: activeIndex,
         number: item.number,
         span: item.span,
-        source: source
+        source: source,
+        reason: reason
       };
 
       menu.style.display = "none";
