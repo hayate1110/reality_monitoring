@@ -14,7 +14,7 @@ class TaskMath(Task):
         self.answer_extraction_strategy = "gen"
 
     def get_dataset_file(self) -> str:
-        return "data/sharded_math.json"
+        return "data/sharded_instructions_600.json"
 
     def get_samples(self, filter="full"):
         with open(self.get_dataset_file(), "r") as f:

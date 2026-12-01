@@ -74,7 +74,7 @@ class OpenAI_Model:
 
         return total_usd
 
-    def generate(self, messages, model="gpt-4o-mini", timeout=30, max_retries=3, temperature=1.0, is_json=False, return_metadata=False, max_tokens=None, variables={}):
+    def generate(self, messages, model="gpt-4o-mini", timeout=60, max_retries=3, temperature=1.0, is_json=False, return_metadata=False, max_tokens=None, variables={}):
         kwargs = {}
         if is_json:
             kwargs["response_format"] = { "type": "json_object" }

@@ -88,7 +88,8 @@ def display_chat(conversation, sample):
 
     if "Answer" in sample:
         st.chat_message('system').write(f"Reference Answer: {sample['Answer']}")
-
+    elif "answer" in sample:
+        st.chat_message('system').write(f"Reference Answer: {sample['answer']}")
 
 def main():
     st.set_page_config(page_title="Conversation Viewer", layout="wide")
@@ -128,7 +129,7 @@ def main():
         for file in log_files:
             file_path = os.path.join(log_path, file)
             for conversation in load_conversations(file_path):
-                if conversation["dataset_fn"] == dataset_fn:
+                # if conversation["dataset_fn"] == dataset_fn:
                     conversations.append(conversation)
 
         # Group conversations by assistant model

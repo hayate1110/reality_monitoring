@@ -38,7 +38,7 @@ def show_conversation(full_conversation: dict, sharded_conversation: dict, shard
 
 def main():
     task = "math"
-    model = "Qwen/Qwen3.5-9B"
+    model = "Qwen/Qwen3.8-27B"
     script_path = Path(__file__).resolve()
     project_root_path = script_path.parent.parent
 
